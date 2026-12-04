@@ -27,6 +27,14 @@ run-fetch-host:
 run-beacon:
 	scripts/docker.sh beacon run
 
+# Scan S3 for yesterday's conformed_daily partitions and run detection on each
+detect-daily:
+	scripts/docker.sh beacon run-scan
+
+# Same, without Docker (dev machine / EC2 --no-docker style)
+detect-daily-local:
+	PYTHONPATH=src $(PYTHON) -m hunt.cli.scan_and_detect
+
 s3-push:
 	scripts/s3_sync.sh push
 
