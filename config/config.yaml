@@ -100,10 +100,18 @@ storage:
     base_path: "hunt-data-store/sysdig/monitor/prometheusV2_0_0"
   s3:
     base_path: "s3://hunt-data-store/sysdig/monitor/prometheusV2_0_0"
+    combined_base_path: "s3://hunt-data-store/sysdig/monitor/prometheusV2_0_0/combinedDev"
  
 run:
   num_workers: 5
   fetch_all_clusters_at_once: false
+
+beacon_detection:
+  # Metrics to scan for periodic beaconing (FFT-based).
+  # Only these are pulled from conformed_daily for the beacon detector.
+  metrics:
+    - sysdig_connection_net_in_bytes
+    - sysdig_connection_net_out_bytes
  
 logging:
   app: "hunt-fetch"  # "app" field on every JSON event
