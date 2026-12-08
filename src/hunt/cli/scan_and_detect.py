@@ -26,7 +26,7 @@ import pandas as pd
 from hunt.config_loader import default_config_path, load_yaml_config
 from hunt.logger_config import generate_correlation_id, log_context, setup_logging_system
 from hunt.s3_discovery import Partition, list_partitions
-from hunt.signal_analysis.beacon_detector import BeaconDetector
+from hunt.signal_analysis.beacon_detector import BeaconDetector, is_external_ip
 
 LOGGING_SECTION = "beacon_logging"
 THRESHOLD_FACTOR = 8
@@ -158,17 +158,54 @@ def detect_partition(
         }
 
     n_rows = len(df)
+
+    # Pre-filter to external IPs and release the full frame before
+    # detect() runs, so the multi-million-row input isn't held alive
+    # throughout groupby + FFT processing (~2x peak memory without this).
+    server_col = detector.server_col
+    if server_col in df.columns:
+        unique_ips = df[server_col].dropna().unique()
+        external_ips = frozenset(ip for ip in unique_ips if is_external_ip(ip))
+        df = df[df[server_col].isin(external_ips)].copy()
+        gc.collect()
+
+        main_logger.info(
+            "Filtered to external destinations",
+            extra={
+                "event": "external_filter_completed",
+                "metric": partition.metric,
+                "cluster": partition.cluster,
+                "rows_in": n_rows,
+                "rows_external": len(df),
+                "servers_total": len(unique_ips),
+                "servers_external": len(external_ips),
+            },
+        )
+
     main_logger.info(
         "Partition read",
         extra={
             "event": "partition_read_completed",
             "rows": n_rows,
+            "rows_external": len(df),
             "columns": len(df.columns),
             "read_ms": int((time.monotonic() - start) * 1000),
         },
     )
 
-    candidates = detector.detect(df)
+    if df.empty:
+        return {
+            "metric": partition.metric,
+            "cluster": partition.cluster,
+            "status": "success",
+            "rows": n_rows,
+            "candidates": 0,
+            "suspicious": 0,
+            "records_written": 0,
+            "duration_ms": int((time.monotonic() - start) * 1000),
+        }
+
+    candidates = detector.detect(df, pre_filtered=True)
     del df
     gc.collect()
     written = detector.log_results(

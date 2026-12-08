@@ -175,11 +175,14 @@ class BeaconDetector:
 
     # -- public entrypoint -----------------------------------------------
 
-    def detect(self, df: pd.DataFrame) -> List[BeaconCandidate]:
+    def detect(self, df: pd.DataFrame, pre_filtered: bool = False) -> List[BeaconCandidate]:
         """Return beacon candidates, most-suspicious first."""
         start = time.monotonic()
         cols = [c for c in self.required_columns if c in df.columns]
-        df = self._filter_external(df[cols])
+        if pre_filtered:
+            df = df[cols]
+        else:
+            df = self._filter_external(df[cols])
         if df.empty:
             self.logger.info(
                 "No external-destination traffic after filtering",

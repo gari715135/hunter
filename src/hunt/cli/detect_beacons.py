@@ -25,6 +25,7 @@ Environment variables
                           column-name overrides for the input frame
 """
 
+import gc
 import os
 import re
 import sys
@@ -35,7 +36,7 @@ import pandas as pd
 from hunt.config_loader import default_config_path, load_yaml_config
 from hunt.logger_config import (generate_correlation_id, log_context,
                                 setup_logging_system)
-from hunt.signal_analysis.beacon_detector import BeaconDetector
+from hunt.signal_analysis.beacon_detector import BeaconDetector, is_external_ip
 
 LOGGING_SECTION = "beacon_logging"
 # Peak must be this many times its neighbouring bins. Random traffic of many shapes stayed
@@ -142,18 +143,42 @@ def run(loggers: dict, input_uri: str) -> int:
             available = set(pq.ParquetDataset(input_uri).schema.names)
             cols = [c for c in detector.required_columns if c in available]
             df = pd.read_parquet(input_uri, columns=cols if cols else None)
+        n_rows = len(df)
         main_logger.info(
             "Input read",
             extra={
                 "event": "input_read_completed",
                 "input": input_uri,
-                "rows": len(df),
+                "rows": n_rows,
                 "columns": len(df.columns),
                 "read_ms": int((time.monotonic() - read_start) * 1000),
             },
         )
 
-        candidates = detector.detect(df)
+        # Pre-filter to external IPs and release the full frame before
+        # detect() runs, so the multi-million-row input isn't held alive
+        # throughout groupby + FFT processing.
+        server_col = detector.server_col
+        if server_col in df.columns:
+            unique_ips = df[server_col].dropna().unique()
+            external_ips = frozenset(
+                ip for ip in unique_ips if is_external_ip(ip)
+            )
+            df = df[df[server_col].isin(external_ips)].copy()
+            gc.collect()
+
+            main_logger.info(
+                "Filtered to external destinations",
+                extra={
+                    "event": "external_filter_completed",
+                    "rows_in": n_rows,
+                    "rows_external": len(df),
+                    "servers_total": len(unique_ips),
+                    "servers_external": len(external_ips),
+                },
+            )
+
+        candidates = detector.detect(df, pre_filtered=True)
         written = detector.log_results(
             candidates, record_logger=loggers["records"], suspicious_only=suspicious_only
         )
