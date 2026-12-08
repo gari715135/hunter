@@ -25,6 +25,7 @@ Environment variables
                           column-name overrides for the input frame
 """
 
+import gc
 import os
 import re
 import sys
@@ -35,7 +36,7 @@ import pandas as pd
 from hunt.config_loader import default_config_path, load_yaml_config
 from hunt.logger_config import (generate_correlation_id, log_context,
                                 setup_logging_system)
-from hunt.signal_analysis.beacon_detector import BeaconDetector
+from hunt.signal_analysis.beacon_detector import BeaconDetector, is_external_ip
 
 LOGGING_SECTION = "beacon_logging"
 # Peak must be this many times its neighbouring bins. Random traffic of many shapes stayed
@@ -70,6 +71,74 @@ def apply_log_dir_overrides(cfg: dict, log_dir: str = None, log_file: str = None
         handlers["records"]["path"] = os.path.join(
             os.path.dirname(handlers["records"]["path"]), log_file
         )
+
+
+def _read_external_only(uri, detector, logger):
+    """Read parquet via PyArrow and filter to external server IPs before
+    converting to pandas.  Arrow tables use dictionary encoding for strings,
+    keeping the multi-million-row read at ~1-2 GB instead of the ~7 GB pandas
+    needs.  Only the filtered rows are converted to pandas.
+
+    Returns (filtered_df, total_row_count).
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    cols = detector.required_columns
+    try:
+        table = pq.read_table(uri, columns=cols)
+    except (KeyError, ValueError):
+        available = set(pq.ParquetDataset(uri).schema.names)
+        cols = [c for c in cols if c in available]
+        table = pq.read_table(uri, columns=cols if cols else None)
+
+    n_rows = table.num_rows
+    server_col = detector.server_col
+
+    if server_col in table.column_names:
+        server_arr = table.column(server_col)
+        unique_ips = [
+            str(ip) for ip in server_arr.unique().to_pylist() if ip is not None
+        ]
+        external_ips = [ip for ip in unique_ips if is_external_ip(ip)]
+
+        if not external_ips:
+            logger.info(
+                "Filtered to external destinations",
+                extra={
+                    "event": "external_filter_completed",
+                    "rows_in": n_rows,
+                    "rows_external": 0,
+                    "servers_total": len(unique_ips),
+                    "servers_external": 0,
+                },
+            )
+            del table
+            return pd.DataFrame(), n_rows
+
+        mask = pc.is_in(
+            server_arr.cast(pa.string()),
+            value_set=pa.array(external_ips, type=pa.string()),
+        )
+        table = table.filter(mask)
+        del server_arr, mask
+
+        logger.info(
+            "Filtered to external destinations",
+            extra={
+                "event": "external_filter_completed",
+                "rows_in": n_rows,
+                "rows_external": table.num_rows,
+                "servers_total": len(unique_ips),
+                "servers_external": len(external_ips),
+            },
+        )
+
+    df = table.to_pandas()
+    del table
+    gc.collect()
+    return df, n_rows
 
 
 def main() -> int:
@@ -135,25 +204,20 @@ def run(loggers: dict, input_uri: str) -> int:
 
     try:
         read_start = time.monotonic()
-        try:
-            df = pd.read_parquet(input_uri, columns=detector.required_columns)
-        except (KeyError, ValueError):
-            import pyarrow.parquet as pq
-            available = set(pq.ParquetDataset(input_uri).schema.names)
-            cols = [c for c in detector.required_columns if c in available]
-            df = pd.read_parquet(input_uri, columns=cols if cols else None)
+        df, n_rows = _read_external_only(input_uri, detector, main_logger)
         main_logger.info(
             "Input read",
             extra={
                 "event": "input_read_completed",
                 "input": input_uri,
-                "rows": len(df),
+                "rows": n_rows,
+                "rows_external": len(df),
                 "columns": len(df.columns),
                 "read_ms": int((time.monotonic() - read_start) * 1000),
             },
         )
 
-        candidates = detector.detect(df)
+        candidates = detector.detect(df, pre_filtered=True)
         written = detector.log_results(
             candidates, record_logger=loggers["records"], suspicious_only=suspicious_only
         )
