@@ -15,6 +15,7 @@ Environment variables (same as detect_beacons, minus BEACON_INPUT):
 """
 
 import argparse
+import gc
 import os
 import sys
 import time
@@ -134,7 +135,10 @@ def detect_partition(
         try:
             df = pd.read_parquet(partition.prefix, columns=detector.required_columns)
         except (KeyError, ValueError):
-            df = pd.read_parquet(partition.prefix)
+            import pyarrow.parquet as pq
+            available = set(pq.ParquetDataset(partition.prefix).schema.names)
+            cols = [c for c in detector.required_columns if c in available]
+            df = pd.read_parquet(partition.prefix, columns=cols if cols else None)
     except Exception as e:
         main_logger.error(
             "Failed to read partition",
@@ -166,6 +170,7 @@ def detect_partition(
 
     candidates = detector.detect(df)
     del df
+    gc.collect()
     written = detector.log_results(
         candidates, record_logger=loggers["records"], suspicious_only=suspicious_only
     )
@@ -209,7 +214,7 @@ def main(argv=None) -> int:
     metrics = args.metrics or cfg.get("beacon_detection", {}).get("metrics", [])
     suspicious_only = _env_bool("BEACON_SUSPICIOUS_ONLY")
 
-    with log_context(run_id=run_id, dt=dt):
+    with log_context(run_id=run_id):
         return run(loggers, dt, output_base, metrics, suspicious_only)
 
 
