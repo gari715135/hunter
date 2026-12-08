@@ -135,7 +135,10 @@ def run(loggers: dict, input_uri: str) -> int:
 
     try:
         read_start = time.monotonic()
-        df = pd.read_parquet(input_uri)
+        try:
+            df = pd.read_parquet(input_uri, columns=detector.required_columns)
+        except (KeyError, ValueError):
+            df = pd.read_parquet(input_uri)
         main_logger.info(
             "Input read",
             extra={
