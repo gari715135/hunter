@@ -131,7 +131,10 @@ def detect_partition(
     )
 
     try:
-        df = pd.read_parquet(partition.prefix)
+        try:
+            df = pd.read_parquet(partition.prefix, columns=detector.required_columns)
+        except (KeyError, ValueError):
+            df = pd.read_parquet(partition.prefix)
     except Exception as e:
         main_logger.error(
             "Failed to read partition",
@@ -150,17 +153,19 @@ def detect_partition(
             "duration_ms": int((time.monotonic() - start) * 1000),
         }
 
+    n_rows = len(df)
     main_logger.info(
         "Partition read",
         extra={
             "event": "partition_read_completed",
-            "rows": len(df),
+            "rows": n_rows,
             "columns": len(df.columns),
             "read_ms": int((time.monotonic() - start) * 1000),
         },
     )
 
     candidates = detector.detect(df)
+    del df
     written = detector.log_results(
         candidates, record_logger=loggers["records"], suspicious_only=suspicious_only
     )
@@ -170,7 +175,7 @@ def detect_partition(
         "metric": partition.metric,
         "cluster": partition.cluster,
         "status": "success",
-        "rows": len(df),
+        "rows": n_rows,
         "candidates": len(candidates),
         "suspicious": sum(c.is_suspicious for c in candidates),
         "records_written": written,

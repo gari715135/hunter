@@ -166,12 +166,20 @@ class BeaconDetector:
         self.offset_pct = offset_pct
         self.threshold_factor = threshold_factor
 
+    @property
+    def required_columns(self) -> List[str]:
+        """Column names the detector reads — pass to pd.read_parquet(columns=...)."""
+        return [self.client_col, self.server_col, self.time_col, self.value_col] + list(
+            self.enrich_cols
+        )
+
     # -- public entrypoint -----------------------------------------------
 
     def detect(self, df: pd.DataFrame) -> List[BeaconCandidate]:
         """Return beacon candidates, most-suspicious first."""
         start = time.monotonic()
-        df = self._filter_external(df)
+        cols = [c for c in self.required_columns if c in df.columns]
+        df = self._filter_external(df[cols])
         if df.empty:
             self.logger.info(
                 "No external-destination traffic after filtering",
@@ -179,7 +187,7 @@ class BeaconDetector:
             )
             return []
 
-        df = df.copy()
+        df = df.copy(deep=False)
         df[self.time_col] = pd.to_datetime(df[self.time_col])
 
         results: List[BeaconCandidate] = []
