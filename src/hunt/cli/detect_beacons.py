@@ -138,7 +138,10 @@ def run(loggers: dict, input_uri: str) -> int:
         try:
             df = pd.read_parquet(input_uri, columns=detector.required_columns)
         except (KeyError, ValueError):
-            df = pd.read_parquet(input_uri)
+            import pyarrow.parquet as pq
+            available = set(pq.ParquetDataset(input_uri).schema.names)
+            cols = [c for c in detector.required_columns if c in available]
+            df = pd.read_parquet(input_uri, columns=cols if cols else None)
         main_logger.info(
             "Input read",
             extra={
